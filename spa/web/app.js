@@ -1256,7 +1256,8 @@
     let W = 0, H = 0, ys = [];
 
     // Virtual-scrolled list of the raw events inside [v0, v1]. Rows related to the highlight
-    // are tinted; "只显示高亮相关" filters to them. Click a row: highlight its PID;
+    // are tinted; "只显示高亮相关" filters to them over the whole capture (the highlight's
+    // life cycle, summed up in the 生命周期 bar). Click a row: highlight its PID;
     // double-click: also focus the timeline around the event.
     function eventList() {
       const N = EV.ts.length, RH = 20, VIEW_H = 320;
@@ -1269,7 +1270,13 @@
       // events passing the filters over the whole capture (null: no filter is set)
       let matches = null, matchSig = "";
       const count = el("span", { class: "muted" });
-      const only = el("input", { type: "checkbox", onchange: (e) => { onlySel = e.target.checked; refresh(); } });
+      const only = el("input", { type: "checkbox", onchange: (e) => {
+        onlySel = e.target.checked;
+        refresh();
+        if (lifeMode()) { scroller.scrollTop = 0; paint(); }
+      } });
+      // with 只显示高亮相关 and a highlight the list is its whole life, not only the view
+      const lifeMode = () => onlySel && !!sel;
       let ftimer = 0;
       const ftxt = el("input", { type: "search", placeholder: "过滤事件名 / 字段…", oninput: (e) => {
         clearTimeout(ftimer);
@@ -1306,13 +1313,19 @@
         el("span", { class: "ev-zone-sep" }),
         expCsv, expTxt,
         el("label", { class: "ev-only", title: "按当前的事件类型 / 文本 / 只显示高亮相关 过滤后再导出" }, expFilt, "只导出过滤后的"));
+      const lifeTxt = el("span", { class: "ev-zone-txt" });
+      const lifeBar = el("div", { class: "ev-zone ev-life" }, el("b", { text: "生命周期" }), lifeTxt,
+        el("button", { type: "button", text: "聚焦整个生命周期", title: "把时间线缩放到第一次到最后一次出现", onclick: () => focusLife() }));
+      lifeBar.hidden = true;
+      const title = el("h3", { text: "记录的事件（当前视图）" });
       const inner = el("div", { class: "ev-inner" });
       const scroller = el("div", { class: "ev-scroll", style: "height:" + VIEW_H + "px" }, inner);
-      c.append(el("div", { class: "ev-bar" }, el("h3", { text: "记录的事件（当前视图）" }), typePicker.root, ftxt,
-        el("label", { class: "ev-only" }, only, "只显示高亮相关"),
+      c.append(el("div", { class: "ev-bar" }, title, typePicker.root, ftxt,
+        el("label", { class: "ev-only", title: "只列出和高亮对象相关的事件，范围是整个采集（它的整个生命周期），不只是当前视图" }, only, "只显示高亮相关"),
         el("label", { class: "ev-only", title: "设了过滤条件时，把匹配的事件画成时间线上的刻度" }, tlOn, "在时间线上标出"), count,
         el("span", { class: "muted", text: "单击：高亮 PID · 双击：时间线聚焦到这个事件" })),
         shapeLegend,
+        lifeBar,
         zoneBar,
         el("div", { class: "ev-table" }, head, scroller));
 
@@ -1475,11 +1488,12 @@
         if (sel && sel.kind === "comm") commRe = new RegExp("(^|\\s)\\w*comm=" + sel.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "(\\s|$)");
         const changed = updateMatches();
         const a = lowerBound(v0 * 1000), b = lowerBound(v1 * 1000 + 1);
+        const life = lifeMode();
         if (matches) {
-          const ma = mLower(v0 * 1000), mb = mLower(v1 * 1000 + 1);
+          const ma = life ? 0 : mLower(v0 * 1000), mb = life ? matches.length : mLower(v1 * 1000 + 1);
           rows = matches.subarray(ma, mb);
           // keep the picked row visible even when the filter would drop it
-          if (cur >= a && cur < b && !passes(cur)) {
+          if ((life ? cur >= 0 : cur >= a && cur < b) && !passes(cur)) {
             const out = Array.from(rows);
             let k = 0; while (k < out.length && out[k] < cur) k++;
             out.splice(k, 0, cur);
@@ -1490,8 +1504,12 @@
           for (let i = a; i < b; i++) rows[i - a] = i;
         }
         inner.style.height = rows.length * RH + "px";
-        count.textContent = rows.length.toLocaleString("en-US") + " 条（视图内 " + (b - a).toLocaleString("en-US") + " / 共 " + N.toLocaleString("en-US") +
-          (matches ? "，全部匹配 " + matches.length.toLocaleString("en-US") : "") + "）";
+        title.textContent = life ? "记录的事件（高亮对象的整个生命周期）" : "记录的事件（当前视图）";
+        count.textContent = life
+          ? rows.length.toLocaleString("en-US") + " 条（整个采集，共 " + N.toLocaleString("en-US") + "）"
+          : rows.length.toLocaleString("en-US") + " 条（视图内 " + (b - a).toLocaleString("en-US") + " / 共 " + N.toLocaleString("en-US") +
+            (matches ? "，全部匹配 " + matches.length.toLocaleString("en-US") : "") + "）";
+        paintLife();
         if (changed) draw();
         if (keepCur) {
           keepCur = false;
@@ -1527,6 +1545,88 @@
           frag.append(r);
         }
         inner.replaceChildren(frag);
+      }
+      // ---- life cycle of the highlight ----
+      // first / last appearance (events and run slices), and for a PID: fork, exec, rename,
+      // exit, wakeups; run time, schedules and CPUs from the timeline slices
+      let lifeKey = "", lifeInfo = null;
+      function lifeOf() {
+        const key = selKey();
+        if (key === lifeKey) return lifeInfo;
+        lifeKey = key;
+        const L = { n: 0, t0: Infinity, t1: -Infinity, fork: -1, exec: [], rename: [], exit: -1, wake: 0,
+                    run: 0, runs: 0, cpus: new Set(), pids: new Set() };
+        const pid = sel.kind === "pid" ? sel.pid : -1;
+        const own = new RegExp("(^|\\s)pid=" + pid + "(\\s|$)"), child = new RegExp("(^|\\s)child_pid=" + pid + "(\\s|$)");
+        for (let i = 0; i < N; i++) {
+          if (!related(i)) continue;
+          L.n++;
+          if (EV.ts[i] < L.t0) L.t0 = EV.ts[i];
+          if (EV.ts[i] > L.t1) L.t1 = EV.ts[i];
+          if (pid < 0) continue;
+          const nm = EV.names[EV.name[i]], tx = EV.text[i];
+          if (nm === "sched_process_fork") { if (child.test(tx)) L.fork = i; }
+          else if (nm === "sched_process_exec") { if (own.test(tx)) L.exec.push(i); }
+          else if (nm === "task_rename") { if (own.test(tx)) L.rename.push(i); }
+          else if (nm === "sched_process_exit") { if (own.test(tx)) L.exit = i; }
+          else if (nm.startsWith("sched_wakeup") && own.test(tx)) L.wake++;
+        }
+        if (sel.kind !== "ov") {
+          for (const l of lanes) {
+            if (l.kind !== "cpu") continue;
+            const s = l.s;
+            for (let i = 0; i < s.length; i += 3) {
+              if (!taskMatch(s[i + 2])) continue;
+              L.run += s[i + 1]; L.runs++; L.cpus.add(l.cpu); L.pids.add(tasks[s[i + 2]][0]);
+              if (s[i] * 1000 < L.t0) L.t0 = s[i] * 1000;
+              if ((s[i] + s[i + 1]) * 1000 > L.t1) L.t1 = (s[i] + s[i + 1]) * 1000;
+            }
+          }
+        }
+        return lifeInfo = L;
+      }
+      function paintLife() {
+        lifeBar.hidden = !lifeMode();
+        if (lifeBar.hidden) return;
+        const L = lifeOf();
+        const at = (i) => { const a = el("a", { class: "jump", text: (EV.ts[i] / 1e9).toFixed(6) + " s", title: "在列表中定位" });
+                            a.addEventListener("click", () => pickAndShow(i)); return a; };
+        const parts = [];
+        const add = (...k) => { if (parts.length) parts.push(" · "); parts.push(...k); };
+        if (!L.n && !L.runs) { lifeTxt.replaceChildren("整个采集里没有相关的事件"); return; }
+        add("出现 " + (L.t0 / 1e9).toFixed(6) + " – " + (L.t1 / 1e9).toFixed(6) + " s（" + fmtTime((L.t1 - L.t0) / 1e9) + "）");
+        if (sel.kind === "pid") {
+          // the steps in time order: fork, renames and execs, exit
+          const steps = [];
+          const f = L.fork >= 0 && /parent_comm=(\S+) parent_pid=(\d+)/.exec(EV.text[L.fork]);
+          if (f) steps.push([L.fork, "由 " + f[1] + "-" + f[2] + " fork"]);
+          for (const i of L.exec.slice(0, 3)) steps.push([i, "exec " + ((/filename=(\S+)/.exec(EV.text[i]) || [])[1] || "?")]);
+          for (const i of L.rename.slice(0, 3)) {
+            const m = /oldcomm=(\S+) newcomm=(\S+)/.exec(EV.text[i]);
+            if (m) steps.push([i, "改名 " + m[1] + " → " + m[2]]);
+          }
+          if (L.exit >= 0) steps.push([L.exit, "退出"]);
+          steps.sort((x, y) => EV.ts[x[0]] - EV.ts[y[0]]);
+          if (!f) add("采集开始前已存在");
+          for (const [i, t] of steps) add(t + " @ ", at(i));
+          if (L.exit < 0) add("采集结束时仍存在");
+          add("被唤醒 " + L.wake + " 次");
+        } else if (L.pids.size) {
+          const ps = [...L.pids].sort((x, y) => x - y);
+          add(ps.length + " 个 PID：" + ps.slice(0, 8).join(", ") + (ps.length > 8 ? " …" : ""));
+        }
+        if (L.runs) add("运行 " + fmtTime(L.run / 1e6) + "，调度 " + L.runs.toLocaleString("en-US") + " 次，CPU " +
+                        [...L.cpus].sort((x, y) => x - y).join(","));
+        add("相关事件 " + L.n.toLocaleString("en-US") + " 条");
+        lifeTxt.replaceChildren(...parts);
+      }
+      function focusLife() {
+        const L = lifeOf();
+        if (!L || !(L.t1 >= L.t0)) return;
+        const a = L.t0 / 1000, b = L.t1 / 1000, pad = Math.max((b - a) * 0.03, 5);
+        mark = [a, b];
+        setView(a - pad, b + pad);
+        cv.scrollIntoView({ block: "nearest", behavior: "smooth" });
       }
       // ---- time zone ----
       function zoneRange() {          // [start ns, end ns] in time order, or null

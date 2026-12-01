@@ -241,6 +241,7 @@ select.ev-type { max-width: 260px; }
 .ev-zone { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; margin: 0 0 6px;
   padding: 6px 8px; border: 1px solid var(--grid); border-radius: 6px; }
 .ev-zone-txt { color: var(--text-secondary); flex: 1 1 360px; }
+.ev-zone[hidden] { display: none; }
 .ev-zone-sep { width: 1px; height: 16px; background: var(--grid); }
 .ev-zone button:disabled { opacity: 0.4; cursor: default; }
 .ev-zbtn { display: flex; gap: 2px; }
