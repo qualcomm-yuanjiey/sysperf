@@ -1162,7 +1162,21 @@
       const typePicker = buildTypePicker();
       const shapeLegend = el("div", { class: "ev-shapes" });
       const tlOn = el("input", { type: "checkbox", checked: "", onchange: (e) => { showOnTl = e.target.checked; draw(); } });
-      const head = el("div", { class: "ev-row ev-head" }, ...["时间 s", "CPU", "任务", "事件", "字段"].map((t) => el("span", { text: t })));
+      const head = el("div", { class: "ev-row ev-head" }, ...["区间", "时间 s", "CPU", "任务", "事件", "字段"].map((t) => el("span", { text: t })));
+      // time zone between a start and an end event: [event index, event index], -1 = unset
+      let zoneA = -1, zoneB = -1, exportFiltered = false;
+      const zoneTxt = el("span", { class: "ev-zone-txt" });
+      const zoneFocus = el("button", { type: "button", text: "聚焦时间线", title: "把时间线缩放到起点 – 终点", onclick: () => focusZone() });
+      const zoneSwap = el("button", { type: "button", text: "交换", onclick: () => { [zoneA, zoneB] = [zoneB, zoneA]; paintZone(); paint(); } });
+      const zoneClear = el("button", { type: "button", text: "清除", onclick: () => { zoneA = zoneB = -1; mark = null; paintZone(); paint(); draw(); } });
+      const expFilt = el("input", { type: "checkbox", onchange: (e) => { exportFiltered = e.target.checked; paintZone(); } });
+      const expCsv = el("button", { type: "button", onclick: () => exportZone("csv") });
+      const expTxt = el("button", { type: "button", title: "trace-cmd report 风格的文本", onclick: () => exportZone("txt") });
+      const zoneBar = el("div", { class: "ev-zone" },
+        el("b", { text: "区间" }), zoneTxt, zoneFocus, zoneSwap, zoneClear,
+        el("span", { class: "ev-zone-sep" }),
+        expCsv, expTxt,
+        el("label", { class: "ev-only", title: "按当前的事件类型 / 文本 / 只显示高亮相关 过滤后再导出" }, expFilt, "只导出过滤后的"));
       const inner = el("div", { class: "ev-inner" });
       const scroller = el("div", { class: "ev-scroll", style: "height:" + VIEW_H + "px" }, inner);
       c.append(el("div", { class: "ev-bar" }, el("h3", { text: "记录的事件（当前视图）" }), typePicker.root, ftxt,
@@ -1170,6 +1184,7 @@
         el("label", { class: "ev-only", title: "设了过滤条件时，把匹配的事件画成时间线上的刻度" }, tlOn, "在时间线上标出"), count,
         el("span", { class: "muted", text: "单击：高亮 PID · 双击：时间线聚焦到这个事件" })),
         shapeLegend,
+        zoneBar,
         el("div", { class: "ev-table" }, head, scroller));
 
       // Multi-select of event types grouped by trace system (sched, irq, kprobes, ...): a whole
@@ -1362,8 +1377,17 @@
         const frag = document.createDocumentFragment();
         for (let k = i0; k < i1; k++) {
           const i = rows[k];
-          const r = el("div", { class: "ev-row" + (related(i) ? " rel" : "") + (i === cur ? " cur" : ""), style: "top:" + k * RH + "px",
-                                title: "单击高亮 PID，双击聚焦时间线" },
+          const z = zoneOf(i);
+          const bA = el("button", { type: "button", class: "ev-z" + (i === zoneA ? " on" : ""), text: "起", title: "设为区间起点" });
+          const bB = el("button", { type: "button", class: "ev-z" + (i === zoneB ? " on" : ""), text: "止", title: "设为区间终点" });
+          bA.addEventListener("click", (e) => { e.stopPropagation(); setZone(i, true); });
+          bB.addEventListener("click", (e) => { e.stopPropagation(); setZone(i, false); });
+          bA.addEventListener("dblclick", (e) => e.stopPropagation());
+          bB.addEventListener("dblclick", (e) => e.stopPropagation());
+          const r = el("div", { class: "ev-row" + (related(i) ? " rel" : "") + (i === cur ? " cur" : "") + (z ? " zone" : "") +
+                                (i === zoneA || i === zoneB ? " zone-end" : ""), style: "top:" + k * RH + "px",
+                                title: "单击高亮 PID，双击聚焦时间线；「起 / 止」选区间" },
+            el("span", { class: "ev-zbtn" }, bA, bB),
             el("span", { class: "num", text: (EV.ts[i] / 1e9).toFixed(6) }),
             el("span", { class: "num", text: String(EV.cpu[i]) }),
             el("span", { text: EV.comms[EV.comm[i]] + "-" + EV.pid[i] }),
@@ -1374,6 +1398,90 @@
           frag.append(r);
         }
         inner.replaceChildren(frag);
+      }
+      // ---- time zone ----
+      function zoneRange() {          // [start ns, end ns] in time order, or null
+        if (zoneA < 0 || zoneB < 0) return null;
+        const a = EV.ts[zoneA], b = EV.ts[zoneB];
+        return a <= b ? [a, b] : [b, a];
+      }
+      function zoneOf(i) {
+        const r = zoneRange();
+        return !!r && EV.ts[i] >= r[0] && EV.ts[i] <= r[1];
+      }
+      function setZone(i, start) {
+        if (start) zoneA = zoneA === i ? -1 : i; else zoneB = zoneB === i ? -1 : i;
+        // keep start before end
+        if (zoneA >= 0 && zoneB >= 0 && EV.ts[zoneA] > EV.ts[zoneB]) [zoneA, zoneB] = [zoneB, zoneA];
+        paintZone(); paint();
+        const r = zoneRange();
+        if (r) { mark = [r[0] / 1000, r[1] / 1000]; draw(); }
+      }
+      const evLabel = (i) => (EV.ts[i] / 1e9).toFixed(6) + " s " + EV.names[EV.name[i]] + "（cpu" + EV.cpu[i] + " " + EV.comms[EV.comm[i]] + "-" + EV.pid[i] + "）";
+      // export needs a complete zone (start and end) or no zone at all (= the whole capture)
+      const zoneHalf = () => (zoneA >= 0) !== (zoneB >= 0);
+      function exportIdx() {          // event indices to export: the zone, else every saved event
+        const r = zoneRange();
+        const a = r ? lowerBound(r[0]) : 0;
+        const b = r ? lowerBound(r[1] + 1) : N;
+        const out = [];
+        for (let i = a; i < b; i++) if (!exportFiltered || passes(i)) out.push(i);
+        return out;
+      }
+      function paintZone() {
+        const r = zoneRange();
+        zoneFocus.disabled = !r;
+        zoneSwap.disabled = zoneA < 0 || zoneB < 0;
+        const parts = [];
+        parts.push("起点：" + (zoneA >= 0 ? evLabel(zoneA) : "未选"));
+        parts.push("终点：" + (zoneB >= 0 ? evLabel(zoneB) : "未选"));
+        if (r) {
+          const n = lowerBound(r[1] + 1) - lowerBound(r[0]);
+          parts.push("跨度 " + fmtTime((r[1] - r[0]) / 1e9) + "，" + n.toLocaleString("en-US") + " 条事件");
+        } else if (zoneHalf()) parts.push("还要选" + (zoneA < 0 ? "起点" : "终点") + "才能导出区间；或「清除」后导出全部");
+        else parts.push("在行首点「起」「止」选择；不选区间时导出全部事件");
+        zoneTxt.textContent = parts.join(" · ");
+        const what = r || zoneHalf() ? "区间" : "全部";
+        expCsv.textContent = "导出" + what + " CSV";
+        expTxt.textContent = "导出" + what + " TXT";
+        expCsv.disabled = expTxt.disabled = zoneHalf();
+      }
+      function focusZone() {
+        const r = zoneRange();
+        if (!r) return;
+        const a = r[0] / 1000, b = r[1] / 1000, pad = Math.max((b - a) * 0.03, 5);
+        mark = [a, b];
+        keepCur = false;
+        setView(a - pad, b + pad);
+        // show the start event at the top of the list
+        const k = rows.indexOf(r[0] === EV.ts[zoneA] ? zoneA : zoneB);
+        if (k >= 0) { scroller.scrollTop = Math.max(0, k * RH - RH); paint(); }
+        cv.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }
+      function exportZone(kind) {
+        if (zoneHalf()) return;
+        const idx = exportIdx();
+        const sysOf = (i) => (EV.systems ? EV.systems[EV.name[i]] : "");
+        let body;
+        if (kind === "csv") {
+          const q = (v) => { const t = String(v); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
+          body = ["time_s,cpu,comm,pid,system,event,fields"].concat(idx.map((i) => [
+            (EV.ts[i] / 1e9).toFixed(9), EV.cpu[i], q(EV.comms[EV.comm[i]]), EV.pid[i], sysOf(i),
+            EV.names[EV.name[i]], q(EV.text[i])].join(","))).join("\n") + "\n";
+        } else {
+          const pad = (t, n) => (t.length >= n ? t : " ".repeat(n - t.length) + t);
+          body = idx.map((i) => pad(EV.comms[EV.comm[i]] + "-" + EV.pid[i], 22) + " [" +
+            String(EV.cpu[i]).padStart(3, "0") + "] " + (EV.ts[i] / 1e9).toFixed(9) + ": " +
+            EV.names[EV.name[i]] + ": " + EV.text[i]).join("\n") + "\n";
+        }
+        const r = zoneRange();
+        const name = "sysperf_events_" + (r ? (r[0] / 1e9).toFixed(6) + "-" + (r[1] / 1e9).toFixed(6) : "all") +
+          (exportFiltered ? "_filtered" : "") + "." + kind;
+        const a = el("a", { href: URL.createObjectURL(new Blob([body], { type: kind === "csv" ? "text/csv" : "text/plain" })), download: name });
+        document.body.append(a); a.click(); a.remove();
+        zoneTxt.textContent = "已导出 " + idx.length.toLocaleString("en-US") + " 条到 " + name +
+          (EV.dropped ? "（注意：只保存了前 " + N.toLocaleString("en-US") + " 条事件）" : "");
+        setTimeout(paintZone, 4000);
       }
       function rowPid(i) {
         // idle (pid 0) is not drawn: use the task the event is about (wakeup / switch-in target)
@@ -1442,6 +1550,7 @@
         return { name: EV.names[EV.name[i]], t: EV.ts[i] / 1e9, cpu: EV.cpu[i],
                  who: EV.comms[EV.comm[i]] + "-" + EV.pid[i], text: EV.text[i] };
       }
+      paintZone();
       scroller.addEventListener("scroll", () => requestAnimationFrame(paint));
       return { refresh, reveal, ticks, tickAt, pickAndShow, describe, shapeOf, schedOn, ovOn,
                ts: (i) => EV.ts[i], cpu: (i) => EV.cpu[i] };

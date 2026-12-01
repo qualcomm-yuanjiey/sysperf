@@ -199,7 +199,7 @@ details.dt summary { cursor: pointer; }
 .ev-scroll { overflow: auto; position: relative; }
 .ev-inner { position: relative; }
 .ev-row {
-  display: grid; grid-template-columns: 96px 40px 180px 210px 1fr; gap: 8px;
+  display: grid; grid-template-columns: 46px 96px 40px 180px 210px 1fr; gap: 8px;
   height: 20px; line-height: 20px; padding: 0 8px; white-space: nowrap;
   position: absolute; left: 0; right: 0; cursor: pointer;
 }
@@ -238,3 +238,15 @@ select.ev-type { max-width: 260px; }
 .ev-shapes { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--text-secondary); margin: 0 0 6px; }
 .ev-shapes b { color: var(--text-primary); }
 .lg-btn.off { opacity: 0.35; text-decoration: line-through; }
+.ev-zone { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12px; margin: 0 0 6px;
+  padding: 6px 8px; border: 1px solid var(--grid); border-radius: 6px; }
+.ev-zone-txt { color: var(--text-secondary); flex: 1 1 360px; }
+.ev-zone-sep { width: 1px; height: 16px; background: var(--grid); }
+.ev-zone button:disabled { opacity: 0.4; cursor: default; }
+.ev-zbtn { display: flex; gap: 2px; }
+.ev-z { padding: 0 3px; font-size: 10px; line-height: 15px; border-radius: 4px; visibility: hidden; }
+.ev-row:hover .ev-z, .ev-z.on { visibility: visible; }
+.ev-z.on { background: var(--series-1); color: #fff; border-color: var(--series-1); }
+.ev-row.zone { box-shadow: inset 3px 0 0 var(--axis); }
+.ev-row.zone-end { box-shadow: inset 3px 0 0 var(--series-1); font-weight: 600; }
+.ev-row.cur.zone-end { background: var(--hl-strong); }
