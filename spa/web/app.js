@@ -570,9 +570,33 @@
       el("button", { text: "复位", title: "整个采集（0）", onclick: () => { mark = null; setView(0, END); } }),
       search, el("button", { text: "清除高亮", onclick: () => select(null) }), selTxt));
 
+    // names outside the top get a colour of their own too: a hue from the name, lighter and
+    // less saturated than the series colours so the top names still stand out
+    const otherCache = new Map();
+    let darkTheme = false;
+    function otherHue(h) { return darkTheme ? "hsl(" + h + ",30%,40%)" : "hsl(" + h + ",40%,74%)"; }
+    function themeChanged() {
+      const d = getComputedStyle(root).colorScheme === "dark";
+      if (d !== darkTheme) { darkTheme = d; otherCache.clear(); }
+    }
+    function otherColor(comm) {
+      let v = otherCache.get(comm);
+      if (v) return v;
+      let h = 2166136261;
+      for (let k = 0; k < comm.length; k++) h = Math.imul(h ^ comm.charCodeAt(k), 16777619);
+      v = otherHue((h >>> 0) % 360);
+      otherCache.set(comm, v);
+      return v;
+    }
+    function commColor(comm) {
+      const i = topIdx.get(comm);
+      return i !== undefined ? seriesColor(i) : otherColor(comm);
+    }
+    themeChanged();
     // clickable legend: one button per top name, "其它" and every overlay row
     const legendItems = wd.top.map((n, i) => ({ label: n, color: () => seriesColor(i), sel: { kind: "comm", name: n } }))
-      .concat([{ label: "其它", color: () => cssv("--other"), sel: { kind: "other" } }],
+      .concat([{ label: "其它", color: () => "linear-gradient(90deg," + [30, 150, 270].map((h) => otherHue(h)).join(",") + ")",
+                 sel: { kind: "other" } }],
               overlays.map((o) => ({ label: o.name + "（细条）", color: () => cssv("--text-muted"), sel: { kind: "ov", name: o.name } })));
     const lg = el("div", { class: "legend tl-legend" });
     const legendBtns = legendItems.map((it) => {
@@ -583,6 +607,10 @@
       return b;
     });
     c.append(lg);
+    // names with the most run time in the zone (or the view), with their colours: the top-7
+    // legend above is for the whole capture and says nothing about the other names
+    const vlg = el("div", { class: "legend tl-legend tl-vlegend" });
+    c.append(vlg);
 
     // overview strip: CPU busy density over the whole capture + the current view as a box
     const ovBox = el("div", { class: "chart tl-overview" });
@@ -639,6 +667,50 @@
       });
     }
     const pidComm = new Map(tasks.map((t) => [t[0], t[1]]));
+    // run time per name in [a, b] us over all CPUs, busiest first
+    function runTimes(a, b) {
+      const acc = new Map();
+      for (const l of lanes) {
+        if (l.kind !== "cpu") continue;
+        const s = l.s;
+        for (let i = first(s, a); i < s.length / 3; i++) {
+          const st = s[i * 3];
+          if (st > b) break;
+          const d = Math.min(st + s[i * 3 + 1], b) - Math.max(st, a);
+          if (d <= 0) continue;
+          const n = tasks[s[i * 3 + 2]][1];
+          acc.set(n, (acc.get(n) || 0) + d);
+        }
+      }
+      return [...acc].sort((x, y) => y[1] - x[1]);
+    }
+    let vlgTimer = 0, vlgKey = "";
+    function paintViewLegend() {
+      clearTimeout(vlgTimer);
+      vlgTimer = setTimeout(() => {
+        // a zone / picked range inside the view wins over the view itself
+        const zone = mark && mark[1] > mark[0] && mark[0] >= v0 && mark[1] <= v1;
+        const a = zone ? mark[0] : v0, b = zone ? mark[1] : v1;
+        const key = a + "|" + b + "|" + darkTheme + "|" + JSON.stringify(sel);
+        if (key === vlgKey) return;
+        vlgKey = key;
+        const ncpu = lanes.filter((l) => l.kind === "cpu").length || 1;
+        const rt = runTimes(a, b).slice(0, 12);
+        vlg.replaceChildren(el("span", { class: "muted", text: (zone ? "区间内" : "当前视图") + " Top：" }));
+        if (!rt.length) { vlg.append(el("span", { class: "muted", text: "没有任务在运行" })); return; }
+        for (const [n, us] of rt) {
+          const s = { kind: "comm", name: n };
+          const on = sameSel(sel, s);
+          const bt = el("button", { class: "lg-btn" + (on ? " on" : sel ? " dim" : ""), type: "button",
+                                   title: "运行 " + fmtTime(us / 1e6) + "，占 " + ncpu + " 个 CPU 的 " +
+                                          (us / ((b - a) * ncpu) * 100).toFixed(1) + "%；点击高亮，再点取消" },
+            el("i", { class: "rect", style: "background:" + commColor(n) }), n,
+            el("span", { class: "muted", text: fmtTime(us / 1e6) }));
+          bt.addEventListener("click", () => select(on ? null : s));
+          vlg.append(bt);
+        }
+      }, 80);
+    }
     function commOfPid(pid) { return pidComm.get(pid) || (EV ? EV.comms[EV.comm[EV.pid.indexOf(pid)]] : "") || "?"; }
     function taskMatch(idx) {
       if (!sel) return true;
@@ -801,6 +873,7 @@
       const iw = W - LW, sc = iw / (v1 - v0);
       g.font = "11px system-ui, sans-serif";
       g.textBaseline = "middle";
+      themeChanged();
 
       // lane bands, cluster separators and labels
       const band = cssv("--hover"), grid = cssv("--grid");
@@ -843,8 +916,7 @@
       }
 
       const colors = wd.top.map((_, i) => seriesColor(i));
-      const other = cssv("--other"), faded = cssv("--grid"), ovc = cssv("--text-muted"), ovOn = cssv("--text-primary");
-      const otherOn = cssv("--text-secondary");
+      const faded = cssv("--grid"), ovc = cssv("--text-muted"), ovOn = cssv("--text-primary");
       const slicesOn = !evList || evList.schedOn();
       lanes.forEach((l, li) => {
         const y0 = ys[li], h = l.kind === "cpu" ? CH : OH;
@@ -866,6 +938,11 @@
         const ovState = l.kind === "ov" ? (!sel ? ovc : sel.kind === "ov" && sel.name === l.label ? ovOn : faded) : null;
         const s = l.s;
         let lastPx = -1, lastHit = false;
+        // name labels: split the lane into LB px buckets, find the name running most in each,
+        // and label stretches of buckets where one name dominates, so names show up even when
+        // every single slice is too narrow for text or the name shares the CPU with others
+        const nb = l.kind === "cpu" ? Math.ceil(iw / LB) : 0, upb = LB / sc;
+        const acc = new Array(nb);
         for (let i = first(s, v0); i < s.length / 3; i++) {
           const st = s[i * 3], du = s[i * 3 + 1], idx = s[i * 3 + 2];
           if (st > v1) break;
@@ -874,11 +951,22 @@
           let hit = true, fill;
           if (l.kind === "cpu") {
             hit = slicesOn && taskMatch(idx);
+            const ci = taskColorIdx[idx], t = tasks[idx];
+            fill = !hit ? faded : ci >= 0 ? colors[ci] : otherColor(t[1]);
+            if (hit) {
+              let a = Math.max(st, v0) - v0;
+              const b = Math.min(st + du, v1) - v0;
+              for (let k = Math.floor(a / upb); a < b && k < nb; k++) {
+                const e = Math.min(b, (k + 1) * upb);
+                // string keys: run time per name; number keys: the task indices seen
+                const m = acc[k] || (acc[k] = new Map());
+                m.set(t[1], (m.get(t[1]) || 0) + e - a);
+                m.set(idx, 1);
+                a = e;
+              }
+            }
             // several slices in one pixel column: draw once, but let a highlighted one win
             if (w < 1 && Math.floor(x) === lastPx && (lastHit || !hit)) continue;
-            const ci = taskColorIdx[idx];
-            // a highlighted "other" task would be grey on grey: give it the strong ink
-            fill = !hit ? faded : ci >= 0 ? colors[ci] : sel ? otherOn : other;
           } else {
             if (w < 1 && Math.floor(x) === lastPx) continue;
             fill = ovState;
@@ -889,15 +977,8 @@
           // highlighted slices stay visible (2 px) even when zoomed far out
           const ww = Math.max(w, sel && hit && l.kind === "cpu" ? 2 : 1);
           g.fillRect(x, y0, ww, h);
-          if (l.kind === "cpu" && w > 36 && hit) {
-            const t = tasks[idx];
-            const label = w > 90 ? t[1] + " " + t[0] : t[1];
-            g.fillStyle = inkOn(fill);
-            g.save(); g.beginPath(); g.rect(x + 2, y0, w - 4, h); g.clip();
-            g.fillText(label, x + 4, y0 + h / 2 + 0.5);
-            g.restore();
-          }
         }
+        if (nb) labelRuns(g, acc, nb, y0, h);
       });
 
       // events matching the event-list filter, as ticks on their CPU lane
@@ -985,6 +1066,54 @@
       rangeTxt.textContent = fmtAt(v0 / 1e6, sp) + " – " + fmtAt(v1 / 1e6, sp) + "，跨度 " +
         fmtTime((v1 - v0) / 1e6) + "，1 px ≈ " + fmtSpanPx((v1 - v0) / iw) + tickNote;
       drawOverview();
+      paintViewLegend();
+    }
+    // label the stretches of buckets (see draw) where one name has most of the run time, however
+    // little that is (zoomed out, a "busy" looking lane is often only a few % busy); up to 2
+    // buckets in a row may be idle or another name's. Stretches under 8 buckets get no label.
+    const LB = 3;
+    function labelRuns(g, acc, nb, y0, h) {
+      const dom = (m) => {
+        let best = null, bv = 0, tot = 0;
+        for (const [k, v] of m) if (typeof k === "string") { tot += v; if (v > bv) { bv = v; best = k; } }
+        return bv * 2 >= tot ? best : null;
+      };
+      const runs = [];
+      let run = null, miss = 0;
+      for (let k = 0; k <= nb; k++) {
+        const n = k < nb && acc[k] ? dom(acc[k]) : null;
+        if (run && n === run.comm) { run.k1 = k; miss = 0; mergePid(run, acc[k]); continue; }
+        if (run && n === null && k < nb && ++miss <= 2) continue;
+        if (run && run.k1 - run.k0 >= 7) runs.push(run);
+        run = n === null ? null : { comm: n, k0: k, k1: k, pid: undefined };
+        if (run) mergePid(run, acc[k]);
+        miss = 0;
+      }
+      g.font = "10px system-ui, sans-serif";
+      for (const r of runs) {
+        const x0 = LW + r.k0 * LB, rw = (r.k1 - r.k0 + 1) * LB;
+        const full = r.pid >= 0 ? r.comm + " " + r.pid : r.comm;
+        const label = r.pid >= 0 && g.measureText(full).width + 8 < rw ? full : r.comm;
+        const tw = Math.min(g.measureText(label).width + 6, rw - 2);
+        if (tw < 18) continue;
+        const fill = commColor(r.comm);
+        // a backing chip, so the text reads on idle gaps and other names' slices alike
+        g.fillStyle = fill;
+        g.fillRect(x0 + 1, y0 + 3, tw, h - 6);
+        g.fillStyle = inkOn(fill);
+        g.save(); g.beginPath(); g.rect(x0 + 1, y0, tw, h); g.clip();
+        g.fillText(label, x0 + 4, y0 + h / 2 + 0.5);
+        g.restore();
+      }
+      g.font = "11px system-ui, sans-serif";
+    }
+    function mergePid(run, m) {      // one pid across the run, or -1
+      let pid;
+      for (const k of m.keys()) {
+        if (typeof k === "number" && tasks[k][1] === run.comm) pid = pid === undefined || pid === tasks[k][0] ? tasks[k][0] : -1;
+      }
+      if (pid === undefined) return;
+      run.pid = run.pid === undefined || run.pid === pid ? pid : -1;
     }
     function pick(e) {
       const r = cv.getBoundingClientRect();

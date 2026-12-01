@@ -327,5 +327,5 @@ class Sched(Analyzer):
                 "lanes": lanes, "overlays": ctx.overlays, "end_us": ctx.window // 1000,
                 "events": ctx.raw.export(ctx.event_system) if ctx.raw else None,
                 "markers": ctx.user_marks,
-                "note": ("颜色 = 运行时间最长的 7 个名称，其余为灰色；竖线 = trace_marker 打点"
+                "note": ("颜色 = 运行时间最长的 7 个名称，其余名称各取一个较浅的颜色；下方「当前视图 / 区间内 Top」列出视图里各名称的运行时间；竖线 = trace_marker 打点"
                          + ("；切片数超过 --max-slices，后面的已截断" if self.truncated else ""))}
