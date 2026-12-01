@@ -9,7 +9,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 HOST_INSTALL = os.path.realpath(os.path.join(HERE, "..", "..", "host-install"))
 
 #   comm-pid  [cpu] flags  sec.nsec: event:  fields
-LINE_RE = re.compile(r"^\s*(.*?)-(\d+)\s+\[(\d+)\]\s+(?:\S+\s+)?(\d+)\.(\d+):\s+(\w+):\s*(.*)$")
+# (trace-cmd 3.3 -R glues the raw flags to the cpu: "[004]-0x1  sec.nsec: ...")
+LINE_RE = re.compile(r"^\s*(.*?)-(\d+)\s+\[(\d+)\]\S*\s+(?:\S+\s+)?(\d+)\.(\d+):\s+(\w+):\s*(.*)$")
 
 
 def parse_fields(s):

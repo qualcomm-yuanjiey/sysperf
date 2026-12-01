@@ -77,7 +77,7 @@ def run(path, opts, log=print):
     for a in active:
         if not a.has_data():
             continue
-        headline += [dict(zip(("label", "value", "fmt", "note"), t)) | {"module": a.name}
+        headline += [dict(zip(("label", "value", "fmt", "note"), t), module=a.name)
                      for t in a.headline()]
         modules.append({"name": a.name, "title": a.title, "widgets": a.result()})
     return {

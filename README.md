@@ -21,6 +21,7 @@ PC    sysperf.py analyze ──trace-cmd report -R──> 各分析模块 ──
 | `spa/` | 分析器：`reader.py` 解析、`core.py` 框架、`analyzers/*.py` 各模块、`web/` 前端 |
 | `board/t3k.py` | 通过 t3000 bridge 操作板子：`shell` / `bg` / `push` / `pull` |
 | `board/run.py` | 一键：推送 → 板上录制 → 拉回 → 分析 |
+| `board/run_ssh.sh` | 同 `run.py`，但直接走 ssh/scp（板上需要免密 sudo），`BOARD=user@ip` 指定板子 |
 | `board/mix.sh` | 测试负载：stress-ng + dd 读 UFS + modetest 翻页 |
 | `board/kms_steps.sh` | KMS 测试负载：运行 `kms_steps`（atomic：modeset、翻页、overlay、缩放、移动、关闭、退出），用 `--push` 推送程序 |
 | `board/modetest_steps.sh` | KMS 测试负载：libdrm modetest 9 步（legacy SETCRTC / PAGE_FLIP / SETPLANE / 缩放 / 光标，atomic 平面 / NV12 / 阻塞翻页） |
