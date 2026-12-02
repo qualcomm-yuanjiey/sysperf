@@ -55,16 +55,16 @@ def main():
     t3k.show(c.adb("shell mkdir -p %s %s" % (BIN, OUT)))
     for src, dst in ((os.path.join(TOP, "bin", "trace-cmd"), BIN + "/trace-cmd"),
                      (os.path.join(TOP, "sysperf-record.sh"), BIN + "/sysperf-record.sh")):
-        t3k.show(c.adb_push(t3k.win_path(src), dst, timeout=120))
+        t3k.push_checked(c, src, dst, timeout=120)
     for p in a.push:
         src, _, dst = p.partition(":")
         dst = dst or BIN + "/" + os.path.basename(src)
-        t3k.show(c.adb_push(t3k.win_path(src), dst, timeout=300))
+        t3k.push_checked(c, src, dst, timeout=300)
         t3k.show(c.adb("shell chmod 755 " + dst))
     wl = []
     if a.workload:
         wl = ["--", "sh", BIN + "/" + os.path.basename(a.workload)]
-        t3k.show(c.adb_push(t3k.win_path(a.workload), wl[2], timeout=120))
+        t3k.push_checked(c, a.workload, wl[2], timeout=120)
 
     # the record options may hold spaces, quotes and $ (kprobe definitions): pass them in a
     # pushed job script instead of through the adb / start-stop-daemon command line
@@ -77,7 +77,8 @@ def main():
     with open(job, "w") as f:
         f.write("#!/bin/sh\nrm -rf %s\n%s > %s 2>&1\necho SYSPERF_DONE rc=$? >> %s\n"
                 % (d, " ".join(shlex.quote(x) for x in argv), log, log))
-    t3k.show(c.adb_push(t3k.win_path(job), BIN + "/job.sh", timeout=60))
+    # just written: the one most likely to come through the SMB share stale
+    t3k.push_checked(c, job, BIN + "/job.sh", timeout=60)
     t3k.show(c.adb("shell chmod 755 %s/trace-cmd %s/sysperf-record.sh" % (BIN, BIN)))
     t3k.show(c.adb("shell start-stop-daemon -S -b -x /bin/sh -- %s/job.sh" % BIN))
     t0 = time.time()

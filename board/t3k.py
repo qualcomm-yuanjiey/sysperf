@@ -11,8 +11,10 @@ Linux paths under /local/mnt/workspace/yyj/develop_linux are translated to the
 Z:\\yyj share that the Windows host sees.
 """
 import argparse
+import hashlib
 import os
 import sys
+import time
 
 T3K = "/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/ai_agent/t3000/client"
 sys.path.insert(0, T3K)
@@ -33,6 +35,66 @@ def show(r):
     out = (r or {}).get("stdout", "") + (r or {}).get("stderr", "")
     sys.stdout.write(out if out.endswith("\n") or not out else out + "\n")
     return r or {}
+
+
+def _md5(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def _remote_md5(c, remote):
+    """{remote file: md5} of a board file or of every file below a board directory."""
+    r = c.adb("shell find %s -type f -exec md5sum {} +" % remote, timeout=120) or {}
+    out = {}
+    for ln in r.get("stdout", "").splitlines():
+        p = ln.split(None, 1)
+        if len(p) == 2 and len(p[0]) == 32:
+            out[p[1].strip()] = p[0]
+    return out
+
+
+def push_checked(c, local, remote, timeout=120, tries=5):
+    """adb push, then compare md5 on the board and push again what differs.
+
+    The Windows side reads the file through the Z: SMB share, which can still serve the
+    old content for a while after the file was rewritten here: the push then reports
+    success but the board gets the previous version."""
+    local = os.path.realpath(local)
+    if os.path.isdir(local):
+        want = {}
+        for d, _, files in os.walk(local):
+            for n in files:
+                p = os.path.join(d, n)
+                if not os.path.islink(p):
+                    want[remote.rstrip("/") + "/" + os.path.relpath(p, local)] = p
+    else:
+        want = {remote: local}
+    if os.path.isdir(local):
+        # "adb push DIR REMOTE" puts DIR inside REMOTE when REMOTE exists already: push to
+        # a fresh path and merge it on the board instead
+        if remote.rstrip("/") in ("", "/"):
+            sys.exit("push: refusing to push a directory to /")
+        tmp = remote.rstrip("/") + ".push-tmp"
+        show(c.adb("shell rm -rf " + tmp, timeout=60))
+        r = show(c.adb_push(win_path(local), tmp, timeout=timeout))
+        show(c.adb("shell mkdir -p %s && cp -a %s/. %s/ && rm -rf %s" % (remote, tmp, remote, tmp),
+                   timeout=timeout))
+    else:
+        r = show(c.adb_push(win_path(local), remote, timeout=timeout))
+    for i in range(tries):
+        have = _remote_md5(c, remote)
+        bad = [rp for rp, lp in want.items() if have.get(rp) != _md5(lp)]
+        if not bad:
+            return r
+        print("push: %d file(s) differ on the board (stale SMB cache?), pushing again" % len(bad),
+              file=sys.stderr)
+        time.sleep(2 * (i + 1))
+        for rp in bad:
+            r = c.adb_push(win_path(want[rp]), rp, timeout=timeout) or {}
+    sys.exit("push: %s still differs on the board after %d tries" % (", ".join(bad), tries))
 
 
 def main():
@@ -63,7 +125,7 @@ def main():
             r = show(c.adb("shell start-stop-daemon -S -b -x /bin/sh -- -c '" + a.command + "'",
                          timeout=a.timeout))
         elif a.cmd == "push":
-            r = show(c.adb_push(win_path(a.local), a.remote, timeout=a.timeout))
+            r = push_checked(c, a.local, a.remote, timeout=a.timeout)
         elif a.cmd == "pull":
             os.makedirs(a.local, exist_ok=True)
             os.chmod(a.local, 0o777)  # the Windows side cannot write 755 dirs
