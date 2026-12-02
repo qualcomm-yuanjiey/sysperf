@@ -10,7 +10,7 @@
 #
 # Analyse the result on the host with:  sysperf.py analyze <dir>/trace.dat
 
-ALL_MODS="sched irq freq idle mem block wq gpu display kms"
+ALL_MODS="sched irq freq idle mem block wq gpu display kms nvme pcie"
 
 usage() {
 	cat <<EOF
@@ -20,7 +20,9 @@ usage: $0 [options] [-- command [args]]
   -m mods     comma separated modules (default sched,irq,freq,idle,mem)
               available: $ALL_MODS syscall all
               (kms adds kprobes on the KMS ioctls, panel/bridge power and
-              DPU/MDSS runtime PM; mark test steps with
+              DPU/MDSS runtime PM; nvme / pcie add kprobes on the reset,
+              timeout and error recovery paths and snapshot the PCI devices
+              and AER counters; mark test steps with
               echo "<X>_STEP <name> begin|end" > trace_marker)
   -e sys:evt  extra event, may be repeated (e.g. -e kprobes/myprobe -e msm)
   -k 'def'    kprobe_events line, may be repeated, e.g.
@@ -83,6 +85,8 @@ mod_events() {
 		      dpu:dpu_perf_crtc_update
 		      rpm:rpm_suspend rpm:rpm_resume rpm:rpm_return_int" ;;
 	syscall) echo "raw_syscalls:sys_enter raw_syscalls:sys_exit" ;;
+	nvme)	echo "nvme:nvme_setup_cmd nvme:nvme_complete_rq nvme:nvme_sq nvme:nvme_async_event" ;;
+	pcie)	echo "pci:pcie_link_event pci:pci_hp_event pci_controller:pcie_ltssm_state_transition" ;;
 	*)	echo "unknown module: $1" >&2; usage 1 ;;
 	esac
 }
@@ -111,7 +115,67 @@ mod_probes() {
 		echo "p:kms_sspp_rects dpu_hw_sspp_setup_rects sspp=+24(+0(\$arg1)):u32 rect=+8(\$arg1):u32" \
 		     "sx1=+0(\$arg2):s32 sy1=+4(\$arg2):s32 sx2=+8(\$arg2):s32 sy2=+12(\$arg2):s32" \
 		     "dx1=+16(\$arg2):s32 dy1=+20(\$arg2):s32 dx2=+24(\$arg2):s32 dy2=+28(\$arg2):s32" ;;
+	# controller reset / IO timeout / APST setup (nvme.ko must be loaded)
+	nvme)
+		for f in nvme_timeout nvme_reset_work nvme_dev_disable nvme_disable_ctrl \
+			nvme_enable_ctrl nvme_configure_apst nvme_set_latency_tolerance; do
+			echo "p:nvmek_$f $f"
+			echo "r:nvmek_${f}_ret $f ret=\$retval:s32"
+		done ;;
+	# AER / error recovery, resets, link retrain and speed changes, and the
+	# qcom host controller suspend / resume
+	pcie)
+		for f in aer_isr pcie_do_recovery pci_reset_function pci_reset_bus \
+			pcie_retrain_link pcie_set_target_speed pcie_aspm_pm_state_change \
+			qcom_pcie_suspend_noirq qcom_pcie_resume_noirq; do
+			echo "p:pcik_$f $f"
+			echo "r:pcik_${f}_ret $f ret=\$retval:s32"
+		done ;;
 	esac
+}
+
+# one "sysperf pcidev" marker per PCI function and one "sysperf aer" marker
+# with the AER counters (called at start and at stop, the analyzer diffs them)
+pci_info() {
+	for d in /sys/bus/pci/devices/*; do
+		[ -r "$d/vendor" ] || continue
+		b=${d##*/}
+		if [ "$1" = start ]; then
+			drv=-
+			[ -e "$d/driver" ] && drv=$(basename "$(readlink "$d/driver")")
+			line="pcidev bdf=$b id=$(cut -c3- "$d/vendor"):$(cut -c3- "$d/device")"
+			line="$line class=$(cut -c3-6 "$d/class") driver=$drv"
+			# "8.0 GT/s PCIe" -> 8.0
+			for a in current_link_speed max_link_speed current_link_width max_link_width; do
+				[ -r "$d/$a" ] && line="$line $a=$(cut -d' ' -f1 "$d/$a")"
+			done
+			for a in l0s_aspm l1_aspm l1_1_aspm l1_2_aspm clkpm; do
+				[ -r "$d/link/$a" ] && line="$line $a=$(cat "$d/link/$a")"
+			done
+			[ -r "$d/power_state" ] && line="$line power=$(cat "$d/power_state")"
+			mark "$line"
+		fi
+		[ -r "$d/aer_dev_correctable" ] || continue
+		mark "aer when=$1 bdf=$b" \
+			"cor=$(awk '/^TOTAL/ { print $2 }' "$d/aer_dev_correctable")" \
+			"nonfatal=$(awk '/^TOTAL/ { print $2 }' "$d/aer_dev_nonfatal")" \
+			"fatal=$(awk '/^TOTAL/ { print $2 }' "$d/aer_dev_fatal")"
+	done
+	[ "$1" = start ] || return
+	[ -r /sys/module/pcie_aspm/parameters/policy ] &&
+		mark "aspm policy=$(sed 's/.*\[\(.*\)\].*/\1/' /sys/module/pcie_aspm/parameters/policy)"
+	p=/sys/module/nvme_core/parameters
+	for c in /sys/class/nvme/nvme*; do
+		[ -r "$c/model" ] || continue
+		line="nvmectrl name=${c##*/} pci=$(basename "$(readlink -f "$c/device")")"
+		line="$line queues=$(cat "$c/queue_count" 2>/dev/null)"
+		line="$line qdepth=$(cat /sys/module/nvme/parameters/io_queue_depth 2>/dev/null)"
+		line="$line apst_tol_us=$(cat "$c/power/pm_qos_latency_tolerance_us" 2>/dev/null)"
+		line="$line apst_t1_ms=$(cat $p/apst_primary_timeout_ms 2>/dev/null)"
+		line="$line apst_t2_ms=$(cat $p/apst_secondary_timeout_ms 2>/dev/null)"
+		line="$line fw=$(tr -d ' ' < "$c/firmware_rev") model=$(tr ' ' _ < "$c/model" | sed 's/_*$//')"
+		mark "$line"
+	done
 }
 
 find_tracefs() {
@@ -241,6 +305,7 @@ sampler() {
 
 inner() {
 	static_info
+	[ -n "$WANT_PCI" ] && pci_info start
 	sampler &
 	spid=$!
 	if [ $# -gt 0 ]; then
@@ -254,6 +319,7 @@ inner() {
 	wait "$spid" 2>/dev/null
 	[ -n "$WANT_MEM" ] && sample_counters
 	[ "$RSS_INTERVAL" -gt 0 ] && sample_rss
+	[ -n "$WANT_PCI" ] && pci_info stop
 	mark "stop uptime=$(cut -d' ' -f1 /proc/uptime) ret=$ret"
 	exit $ret
 }
@@ -313,11 +379,13 @@ mkdir -p "$OUT" || exit 1
 MODS=$(echo "$MODS" | tr ',' ' ')
 [ "$MODS" = all ] && MODS=$ALL_MODS
 WANT_MEM=""
+WANT_PCI=""
 EVOPTS=""
 ENABLED=""
 MISSING=""
 for m in $MODS; do
 	[ "$m" = mem ] && WANT_MEM=1
+	case $m in nvme | pcie) WANT_PCI=1 ;; esac
 	p=$(mod_probes "$m")
 	[ -n "$p" ] && PROBES="$PROBES$p
 "
@@ -384,7 +452,7 @@ sleep 0.01 2>/dev/null && FLOAT_SLEEP=1
 [ -n "$MISSING" ] && echo "skipped (not in this kernel):$MISSING" >&2
 echo "recording modules [$MODS] -> $OUT/trace.dat"
 
-export MARK INTERVAL RSS_INTERVAL WANT_MEM DUR FLOAT_SLEEP
+export MARK INTERVAL RSS_INTERVAL WANT_MEM WANT_PCI DUR FLOAT_SLEEP
 # shellcheck disable=SC2086
 "$TRACE_CMD" record -q -b "$BUF" -o "$OUT/trace.dat" $EVOPTS -- /bin/sh "$SELF" __inner "$@"
 ret=$?

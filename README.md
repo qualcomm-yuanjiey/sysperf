@@ -19,7 +19,7 @@ PC    sysperf.py analyze ──trace-cmd report -R──> 各分析模块 ──
 | `bin/trace-cmd` | 静态 arm64 trace-cmd（strip 过），由 `/local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/github/tools/trace-cmd` 交叉编译 |
 | `sysperf.py` | PC 端入口：`analyze` / `serve` |
 | `spa/` | 分析器：`reader.py` 解析、`core.py` 框架、`analyzers/*.py` 各模块、`web/` 前端 |
-| `board/t3k.py` | 通过 t3000 bridge 操作板子：`shell` / `bg` / `push` / `pull` |
+| `board/t3k.py` | 通过 t3000 bridge 操作板子：`shell` / `bg` / `push` / `pull`（push 之后在板上比对 md5，不一致就重推，见下） |
 | `board/run.py` | 一键：推送 → 板上录制 → 拉回 → 分析 |
 | `board/run_ssh.sh` | 同 `run.py`，但直接走 ssh/scp（板上需要免密 sudo），`BOARD=user@ip` 指定板子 |
 | `board/mix.sh` | 测试负载：stress-ng + dd 读 UFS + modetest 翻页 |
@@ -57,6 +57,10 @@ python /local/mnt/workspace/yyj/develop_linux/git-repository/Talos_repository/gi
 ```
 
 `--push LOCAL[:REMOTE]` 可以重复，把测试程序、数据等推到板上（默认 `/sysperf_bin/<文件名>`，并 `chmod 755`）。
+
+推送会做校验（`t3k.push_checked()`）：Windows 端通过 Z: 共享读文件，刚在这边改写过的文件，有时读到的还是 SMB 缓存里的旧内容，
+push 报告成功，板上却是旧版本。所以每次推送后都会在板上 `md5sum` 比对，不一致就等一会儿重推（最多 5 次）。
+推目录时先推到 `<REMOTE>.push-tmp` 再在板上合并，因为 `adb push DIR REMOTE` 在 REMOTE 已存在时会变成 `REMOTE/DIR`。
 
 采集时长：带 `--workload` 时等于负载脚本的运行时间（`-t` 不起作用，`mix.sh` 约 9 秒）；
 不带时由 `-t` 决定，默认 10 秒。`run.py` 最多等 `--timeout` 秒（默认 600，写在 `--` 前面）。
@@ -116,6 +120,8 @@ sh /sysperf_bin/sysperf-record.sh [-t sec] [-m mods] [-e sys:evt]... [-k kprobe]
 | `display` | drm_vblank_event, dpu kms_commit / kickoff / frame_done / timeout / underrun / core clk | — |
 | `kms` | `display` 的全部事件，加上 msm atomic commit_tail / wait_flush / async_commit、dpu crtc_setup_mixer / lm_bounds / plane_disable / enc_trigger_flush / enc_enable / enc_disable / crtc_enable / crtc_disable / rm_reserve / perf_crtc_update、drm vblank_event_delivered、rpm suspend / resume | 自动创建 kprobe（见下） |
 | `syscall` | raw_syscalls（量大，`all` 不包含） | — |
+| `nvme` | nvme_setup_cmd / complete_rq / sq / async_event；kprobe：nvme_timeout、reset_work、dev_disable、disable/enable_ctrl、configure_apst、set_latency_tolerance（`nvmek_<函数>`） | `sysperf nvmectrl`：型号、固件、队列数、io_queue_depth、APST 容忍度和 primary/secondary timeout |
+| `pcie` | pci:pcie_link_event / pci_hp_event、pci_controller:pcie_ltssm_state_transition；kprobe：aer_isr、pcie_do_recovery、pci_reset_function/bus、pcie_retrain_link、pcie_set_target_speed、pcie_aspm_pm_state_change、qcom_pcie_suspend/resume_noirq（`pcik_<函数>`） | 每个 PCI 功能一条 `sysperf pcidev`（速率 / 宽度 / ASPM / 电源状态），`sysperf aer`（开始和结束各一次，报告里算增量），`sysperf aspm` |
 
 - `kms` 模块自动创建的 kprobe（入口 `kms_<函数>`，返回 `kms_<函数>_ret`，带 `ret`）：
   KMS ioctl（`drm_mode_atomic_ioctl`、`setcrtc`、`setplane`、`page_flip_ioctl`、`cursor_ioctl`、
@@ -149,6 +155,8 @@ sh /sysperf_bin/sysperf-record.sh [-t sec] [-m mods] [-e sys:evt]... [-k kprobe]
 | CPU 频率 / Idle | 各 policy 频率曲线、频点停留时间、idle 状态占比 |
 | 内存 | 可用内存曲线、内存构成、缺页 / 回收速率、PSI、meminfo/vmstat 表、/proc/stat CPU 占比、进程 RSS（最大、增长最多）、直接回收、OOM |
 | 块设备 IO | 按设备 / 操作统计、吞吐曲线、延迟分布、最慢请求 |
+| NVMe | 控制器信息、命令延迟和跨 CPU 完成比例、**按步骤**（`<X>_STEP`，命令归入提交时所在的步骤：IOPS / 分位数 / 平均在途）、按队列（最大在途、控制器还没取走的 SQ 项、提交 / 完成 CPU）、按命令（含 admin）、在途曲线、**空闲后的第一个命令**（按 APST timeout 分档统计唤醒延迟）、最慢命令、错误、AEN、驱动 kprobe 调用序列 |
+| PCIe | PCI 设备 / 链路快照、AER 计数增量、链路 / 热插拔 / LTSSM 事件、AER / 复位 / retrain 的调用序列（含返回值） |
 | Workqueue | 按函数的次数 / 总时间 / 最大时间、最长单次执行 |
 | GPU | GPU 忙碌率、频率、按进程的 submit 和 GPU 时间、submit→retire 延迟 |
 | 显示 | vblank 刷新率和间隔、kickoff→frame done、DPU core clock、underrun / timeout |
