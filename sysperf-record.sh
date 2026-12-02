@@ -318,7 +318,8 @@ ENABLED=""
 MISSING=""
 for m in $MODS; do
 	[ "$m" = mem ] && WANT_MEM=1
-	PROBES="$PROBES$(mod_probes "$m")
+	p=$(mod_probes "$m")
+	[ -n "$p" ] && PROBES="$PROBES$p
 "
 	for e in $(mod_events "$m"); do
 		case " $ENABLED $MISSING " in *" $e "*) continue ;; esac	# kms includes display
@@ -367,15 +368,17 @@ sleep 0.01 2>/dev/null && FLOAT_SLEEP=1
 	echo "date=$(date '+%Y-%m-%d %H:%M:%S')"
 	echo "uname=$(uname -a)"
 	echo "cmdline=$(cat /proc/cmdline)"
-	echo "trace_cmd=$("$TRACE_CMD" --version 2>&1 | sed -n 1p)"
+	# trace-cmd prints an empty line before "trace-cmd version ..."
+	echo "trace_cmd=$("$TRACE_CMD" --version 2>&1 | sed -n '/version/{p;q;}')"
 	echo "modules=$MODS"
-	echo "duration=$DUR"
+	# with a command the capture lasts as long as the command, -t is not used
+	if [ $# -gt 0 ]; then echo "duration=command"; else echo "duration=$DUR"; fi
 	echo "command=$*"
 	echo "interval_ms=$INTERVAL"
 	echo "rss_interval_ms=$RSS_INTERVAL"
 	echo "events=$ENABLED"
 	echo "missing_events=$MISSING"
-	echo "kprobes=$(echo "$PROBES" | tr '\n' ';')"
+	echo "kprobes=$(printf '%s' "$PROBES" | tr '\n' ';')"
 } > "$OUT/meta.txt"
 
 [ -n "$MISSING" ] && echo "skipped (not in this kernel):$MISSING" >&2
