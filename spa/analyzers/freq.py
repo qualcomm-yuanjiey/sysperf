@@ -17,6 +17,8 @@ class Freq(Analyzer):
         self.changes = {}       # cpu -> [(t_s, mhz)]
         self.limits = {}        # cpu -> (min, max) last seen
         self.nchanges = 0
+        self.pairs = {}         # cpu -> {(from khz, to khz): n}
+        self.dwell = {}         # cpu -> [n < 1 ms, n < 10 ms, n >= 10 ms] residency before a change
 
     def has_data(self):
         return bool(self.changes)
@@ -28,6 +30,11 @@ class Freq(Analyzer):
                 return
             d = self.tis.setdefault(cpu, {})
             d[c[0]] = d.get(c[0], 0) + ts - c[1]
+            pr = self.pairs.setdefault(cpu, {})
+            pr[(c[0], khz)] = pr.get((c[0], khz), 0) + 1
+            dw = self.dwell.setdefault(cpu, [0, 0, 0])
+            dt = ts - c[1]
+            dw[0 if dt < NS_PER_MS else 1 if dt < 10 * NS_PER_MS else 2] += 1
         self.cur[cpu] = (khz, ts)
         self.changes.setdefault(cpu, []).append((self.ctx.rel(ts), khz / 1000))
 
@@ -78,6 +85,21 @@ class Freq(Analyzer):
                                                        ctx.rel(ctx.t1))))
         out.append(line("频率随时间变化（每个 policy 取第一个 CPU）", "MHz", series[:8], step=True,
                         fmt="f0"))
+        secs = ctx.window / 1e9
+        rows = []
+        for p, cpus in pol.items():
+            dw = self.dwell.get(cpus[0], [0, 0, 0])
+            n = sum(dw)
+            top = sorted(self.pairs.get(cpus[0], {}).items(), key=lambda kv: -kv[1])[:3]
+            rows.append(["policy%d" % p, n, n / secs, 100.0 * dw[0] / n if n else 0,
+                         100.0 * dw[1] / n if n else 0,
+                         "  ".join("%d->%d x%d" % (a / 1000, b / 1000, k) for (a, b), k in top)])
+        out.append(table("频率切换速率（每个 policy 取第一个 CPU）", [
+            ("pol", "Policy", "str"), ("n", "切换", "int"), ("rate", "次/秒", "f1"),
+            ("lt1", "停留 <1ms %", "f1"), ("lt10", "1-10ms %", "f1"), ("top", "最多的切换", "str")],
+            rows, sort=None,
+            note="几千次/秒、大部分停留不到 1 ms、集中在两个频点之间来回切换，就是 DVFS 乒乓"
+                 "（例如 schedutil 在没有 uclamp 时，只要有 RT 任务可运行就选最高频）"))
         rows = []
         for p, cpus in pol.items():
             d = self.tis.get(cpus[0], {})
