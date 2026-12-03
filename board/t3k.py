@@ -63,6 +63,8 @@ def push_checked(c, local, remote, timeout=120, tries=5):
     old content for a while after the file was rewritten here: the push then reports
     success but the board gets the previous version."""
     local = os.path.realpath(local)
+    if not os.path.exists(local):
+        sys.exit("push: %s does not exist" % local)
     if os.path.isdir(local):
         want = {}
         for d, _, files in os.walk(local):
